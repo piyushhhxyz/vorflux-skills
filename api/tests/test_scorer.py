@@ -142,6 +142,11 @@ class TestSearchScorer:
         results = scorer.search(query)
         assert results == []
 
+    def test_idf_never_negative(self, scorer: SearchScorer):
+        """IDF values are floored at 0, never negative even for common terms."""
+        for token, idf_value in scorer._idf.items():
+            assert idf_value >= 0.0, f"IDF for '{token}' is negative: {idf_value}"
+
     def test_tie_breaking_by_skill_id(self):
         """When scores tie, results are sorted by skill id ascending."""
         # Create three skills: two identical and one different, so the identical

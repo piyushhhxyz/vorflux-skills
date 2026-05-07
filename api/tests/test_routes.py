@@ -1,5 +1,6 @@
 """Integration tests for the skill API routes."""
 
+import os
 import textwrap
 from pathlib import Path
 
@@ -8,8 +9,6 @@ from fastapi.testclient import TestClient
 
 from api.indexer.index import SkillIndex
 from api.main import app
-from api.routes.skills import set_dependencies
-from api.search.scorer import SearchScorer
 
 
 def _create_skill(base: Path, platform_dir: str, skill_name: str, content: str) -> None:
@@ -72,23 +71,17 @@ Use this skill to generate conventional commit messages for your changes.
 
 
 @pytest.fixture()
-def client(tmp_path: Path):
-    """Build an index from temp skills, inject into app, yield TestClient."""
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Build an index from temp skills via SKILLS_ROOT env var, yield TestClient."""
     _create_skill(tmp_path, ".claude", "pdf", CLAUDE_PDF_MD)
     _create_skill(tmp_path, ".agents", "docker-setup", AGENTS_DOCKER_MD)
     _create_skill(tmp_path, ".opencode", "git-commit", OPENCODE_GIT_MD)
 
-    index = SkillIndex(tmp_path)
-    index.build()
-    scorer = SearchScorer(index.get_skills())
+    # Point the lifespan to our temp directory
+    monkeypatch.setenv("SKILLS_ROOT", str(tmp_path))
 
     with TestClient(app) as tc:
-        # Override dependencies AFTER TestClient enters (startup event fires on enter)
-        set_dependencies(index, scorer)
         yield tc
-
-    # Reset dependencies after tests
-    set_dependencies(None, None)  # type: ignore[arg-type]
 
 
 # ── GET /api/skills ──────────────────────────────────────────────────
@@ -187,3 +180,87 @@ class TestGetSkill:
         resp = client.get("/api/skills/nonexistent/skill")
         assert resp.status_code == 404
         assert "not found" in resp.json()["detail"]
+
+
+# ── POST /api/skills/refresh ────────────────────────────────────────
+
+class TestRefreshIndex:
+    def test_refresh_returns_ok(self, client: TestClient) -> None:
+        resp = client.post("/api/skills/refresh")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["skills_indexed"] == 3
+
+    def test_refresh_updates_index(self, client: TestClient) -> None:
+        """After adding a new skill on disk and refreshing, it appears."""
+        # Read the skills_root from the environment (set by the fixture)
+        skills_root = Path(os.environ["SKILLS_ROOT"])
+
+        # Add a new skill
+        _create_skill(skills_root, ".claude", "new-skill", """\
+---
+name: new-skill
+description: A freshly added skill.
+version: 1.0.0
+---
+
+# New Skill
+
+Instructions for the new skill.
+""")
+
+        # Refresh the index
+        resp = client.post("/api/skills/refresh")
+        assert resp.status_code == 200
+        assert resp.json()["skills_indexed"] == 4
+
+        # Verify the new skill is accessible
+        resp = client.get("/api/skills/claude/new-skill")
+        assert resp.status_code == 200
+        assert resp.json()["name"] == "new-skill"
+
+
+# ── Route ordering guard ────────────────────────────────────────────
+
+class TestRouteGuard:
+    def test_reserved_path_search_not_captured_by_catch_all(self, client: TestClient) -> None:
+        """The /search route is not captured by /{skill_id:path}."""
+        resp = client.get("/api/skills/search", params={"q": "docker"})
+        assert resp.status_code == 200
+        assert "results" in resp.json()
+
+    def test_reserved_path_refresh_not_captured_by_catch_all(self, client: TestClient) -> None:
+        """The /refresh route is not captured by /{skill_id:path}."""
+        resp = client.post("/api/skills/refresh")
+        assert resp.status_code == 200
+
+
+# ── 503 when dependencies not initialized ────────────────────────────
+
+class TestServiceUnavailable:
+    def test_503_when_index_not_initialized(self) -> None:
+        """Endpoints return 503 when app.state has no index/scorer."""
+        # Create a fresh app without lifespan initialization
+        from fastapi import FastAPI as _FastAPI
+        from api.routes.skills import router
+
+        bare_app = _FastAPI()
+        bare_app.include_router(router)
+
+        with TestClient(bare_app, raise_server_exceptions=False) as tc:
+            resp = tc.get("/api/skills")
+            assert resp.status_code == 503
+            assert "not available" in resp.json()["detail"]
+
+    def test_503_on_search_when_scorer_not_initialized(self) -> None:
+        """Search returns 503 when scorer is not initialized."""
+        from fastapi import FastAPI as _FastAPI
+        from api.routes.skills import router
+
+        bare_app = _FastAPI()
+        bare_app.include_router(router)
+
+        with TestClient(bare_app, raise_server_exceptions=False) as tc:
+            resp = tc.get("/api/skills/search", params={"q": "test"})
+            assert resp.status_code == 503

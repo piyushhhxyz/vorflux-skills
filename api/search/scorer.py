@@ -62,7 +62,9 @@ class SearchScorer:
                 df[token] = df.get(token, 0) + 1
 
         for token, doc_freq in df.items():
-            self._idf[token] = math.log(n / (1 + doc_freq))
+            # Floor at 0 so that terms appearing in every document in a small
+            # corpus never receive a negative weight.
+            self._idf[token] = max(0.0, math.log(n / (1 + doc_freq)))
 
     def _tf(self, token: str, tokens: list[str]) -> float:
         """Compute term frequency of a token in a token list."""
