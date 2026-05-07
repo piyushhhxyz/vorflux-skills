@@ -15,21 +15,28 @@ def _parse_frontmatter(content: str) -> dict | None:
     """Extract and parse YAML frontmatter from a SKILL.md file.
 
     Frontmatter is the content between the first and second ``---`` lines.
+    The opening ``---`` must be on the very first line (line 0) to avoid
+    misinterpreting horizontal rules in the Markdown body as frontmatter.
+
     Returns the parsed dict, or None if no valid frontmatter is found.
     """
-    # Split on lines that are exactly "---"
     lines = content.split("\n")
-    delimiter_indices: list[int] = []
-    for i, line in enumerate(lines):
-        if line.strip() == "---":
-            delimiter_indices.append(i)
-            if len(delimiter_indices) == 2:
-                break
 
-    if len(delimiter_indices) < 2:
+    # The opening delimiter must be on line 0
+    if not lines or lines[0].strip() != "---":
         return None
 
-    yaml_block = "\n".join(lines[delimiter_indices[0] + 1 : delimiter_indices[1]])
+    # Find the closing delimiter (starting from line 1)
+    closing_index: int | None = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            closing_index = i
+            break
+
+    if closing_index is None:
+        return None
+
+    yaml_block = "\n".join(lines[1:closing_index])
     return yaml.safe_load(yaml_block)
 
 

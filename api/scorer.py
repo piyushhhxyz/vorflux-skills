@@ -1,3 +1,5 @@
+"""TF-IDF scorer with field-weighted relevance ranking for skill documents."""
+
 import math
 import re
 from api.models import SkillDocument
@@ -12,15 +14,18 @@ FIELD_WEIGHTS: dict[str, float] = {
 class TFIDFScorer:
     def __init__(self, skills: list[SkillDocument]) -> None:
         """
-        Build document frequency (DF) maps from the skill corpus.
+        Build document frequency (DF) maps and pre-tokenize skill fields.
 
         For each skill, tokenize:
-        - name field -> set of tokens
+        - name field -> list of tokens
         - tags field -> join all tags into one string with spaces, then tokenize
-        - description field -> set of tokens
+        - description field -> list of tokens
 
         For each field, maintain a dict[str, int] counting how many documents
         contain each token in that field.
+
+        Pre-tokenized field tokens are cached in ``self.skill_tokens`` so that
+        ``score()`` does not need to re-tokenize on every call.
 
         Store total document count (self.total_docs) for IDF calculation.
         Store the skills list (self.skills).
@@ -35,19 +40,28 @@ class TFIDFScorer:
             "description": {},
         }
 
-        for skill in skills:
-            # Tokenize each field and get unique tokens (set)
-            name_tokens = set(self._tokenize(skill.name))
-            tags_text = " ".join(skill.tags) if skill.tags else ""
-            tags_tokens = set(self._tokenize(tags_text))
-            desc_tokens = set(self._tokenize(skill.description))
+        # Pre-tokenized field tokens per skill: skill_index -> {field -> token_list}
+        self.skill_tokens: dict[int, dict[str, list[str]]] = {}
 
-            # Update document frequency counts
-            for token in name_tokens:
+        for idx, skill in enumerate(skills):
+            # Tokenize each field and cache the results
+            name_tokens_list = self._tokenize(skill.name)
+            tags_text = " ".join(skill.tags) if skill.tags else ""
+            tags_tokens_list = self._tokenize(tags_text)
+            desc_tokens_list = self._tokenize(skill.description)
+
+            self.skill_tokens[idx] = {
+                "name": name_tokens_list,
+                "tags": tags_tokens_list,
+                "description": desc_tokens_list,
+            }
+
+            # Update document frequency counts using unique tokens (set)
+            for token in set(name_tokens_list):
                 self.df["name"][token] = self.df["name"].get(token, 0) + 1
-            for token in tags_tokens:
+            for token in set(tags_tokens_list):
                 self.df["tags"][token] = self.df["tags"].get(token, 0) + 1
-            for token in desc_tokens:
+            for token in set(desc_tokens_list):
                 self.df["description"][token] = self.df["description"].get(token, 0) + 1
 
     def _tokenize(self, text: str) -> list[str]:
@@ -73,6 +87,26 @@ class TFIDFScorer:
         df = self.df.get(field, {}).get(term, 0)
         return math.log((self.total_docs + 1) / (df + 1)) + 1
 
+    def _get_field_tokens(self, skill: SkillDocument) -> dict[str, list[str]]:
+        """Return pre-tokenized field tokens for a skill, with on-demand fallback.
+
+        Uses the cached ``self.skill_tokens`` map when the skill is part of the
+        indexed corpus.  Falls back to live tokenization for ad-hoc skills
+        (e.g. during unit tests that pass skills not in the original corpus).
+        """
+        # Try to find the skill's index in the corpus for a cached lookup
+        for idx, s in enumerate(self.skills):
+            if s is skill:
+                return self.skill_tokens[idx]
+
+        # Fallback: tokenize on the fly for skills not in the corpus
+        tags_text = " ".join(skill.tags) if skill.tags else ""
+        return {
+            "name": self._tokenize(skill.name),
+            "tags": self._tokenize(tags_text),
+            "description": self._tokenize(skill.description),
+        }
+
     def score(self, skill: SkillDocument, terms: list[str]) -> tuple[float, list[str]]:
         """
         Score a single skill against a list of search terms.
@@ -87,17 +121,7 @@ class TFIDFScorer:
         total_score = 0.0
         matched_fields: set[str] = set()
 
-        # Pre-tokenize the skill's fields
-        name_tokens = self._tokenize(skill.name)
-        tags_text = " ".join(skill.tags) if skill.tags else ""
-        tags_tokens = self._tokenize(tags_text)
-        desc_tokens = self._tokenize(skill.description)
-
-        field_tokens_map = {
-            "name": name_tokens,
-            "tags": tags_tokens,
-            "description": desc_tokens,
-        }
+        field_tokens_map = self._get_field_tokens(skill)
 
         for term in terms:
             for field_name, tokens in field_tokens_map.items():

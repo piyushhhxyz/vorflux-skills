@@ -4,6 +4,9 @@ from api.models import SearchResult, SearchResponse, SkillDocument
 from api.query_parser import parse_query
 from api.scorer import TFIDFScorer
 
+PHRASE_MATCH_BONUS: float = 0.5
+"""Score bonus applied when a quoted phrase appears as a substring in the description."""
+
 
 class SearchEngine:
     """Full-text search over a corpus of SkillDocument objects."""
@@ -21,7 +24,7 @@ class SearchEngine:
         2. Apply platform filters (if any).
         3. Apply tag filters (if any).
         4. Score remaining skills via TF-IDF on keywords + phrase words.
-        5. Add phrase-match bonus (+0.5 per phrase found as substring in description).
+        5. Add phrase-match bonus (PHRASE_MATCH_BONUS per phrase found as substring in description).
         6. Handle filter-only queries (no keywords/phrases) by assigning score 1.0.
         7. Filter out zero-score results (unless filter-only).
         8. Sort descending, normalize so top = 1.0, apply limit.
@@ -66,7 +69,7 @@ class SearchEngine:
                     desc_lower = skill.description.lower()
                     for phrase in parsed.phrases:
                         if phrase in desc_lower:
-                            score += 0.5
+                            score += PHRASE_MATCH_BONUS
                             if "description" not in matched_fields:
                                 matched_fields = sorted(set(matched_fields) | {"description"})
 
